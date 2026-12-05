@@ -1,5 +1,5 @@
 // C:\Me\AppMoney\MeParisPortifs\server.js
-// v6.3.0 — Optimisé pour Render (Port ouvert avant initDb, 0.0.0.0)
+// v6.4.1 — Intégration du cron de génération de cotes IA
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const express = require('express');
@@ -16,6 +16,7 @@ const { syncUpcomingMatches } = require('./matches-sync');
 const { startAutoSettlementCron } = require('./auto-settlement');
 const logger = require('./logger');
 const { startMaintenanceCron } = require('./maintenance');
+const { startAiOddsCron } = require('./ai-odds-auto'); // ⭐ Import du nouveau cron
 
 /* Google Translate (optionnel) */
 let Translate;
@@ -29,7 +30,7 @@ try {
 }
 
 const app = express();
-const APP_VERSION = process.env.APP_VERSION || '6.3.0';
+const APP_VERSION = process.env.APP_VERSION || '6.4.0';
 const PORT = Number(process.env.PORT || 3000);
 
 const SCORES_SYNC_INTERVAL = 30 * 60 * 1000;
@@ -117,8 +118,6 @@ Object.entries(routes).forEach(([key, router]) => {
 
 /* Traduction (optionnel) */
 if (Translate) {
-  // ⭐ Sur Render, les credentials Google se configurent via la variable GOOGLE_APPLICATION_CREDENTIALS
-  // ou via le JSON brut dans une variable. Cette init est robuste.
   let translateClient;
   try {
     translateClient = new Translate();
@@ -205,7 +204,6 @@ app.use((err, req, res, _next) => {
 /* ⭐ DÉMARRAGE OPTIMISÉ POUR RENDER ⭐ */
 let server;
 
-// 1. Ouvrir le port IMMÉDIATEMENT sur 0.0.0.0
 server = app.listen(PORT, '0.0.0.0', () => {
   logger.info('═══════════════════════════════════════════');
   logger.info(`🚀 Me2/3Legend v${APP_VERSION}`);
@@ -219,7 +217,6 @@ server = app.listen(PORT, '0.0.0.0', () => {
 server.keepAliveTimeout = 120000;
 server.headersTimeout = 120000;
 
-// 2. Initialiser la DB en arrière-plan
 initDb()
   .then(() => {
     logger.info('✔ Base de données initialisée.');
@@ -241,6 +238,7 @@ initDb()
 
       startAutoSettlementCron();
       startMaintenanceCron();
+      startAiOddsCron(); // ⭐ DÉMARRAGE DU CRON IA
 
       setTimeout(() => {
         syncScoresAndValidate().catch(e => logger.error('[Init scores]', e.message));

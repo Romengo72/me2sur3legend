@@ -1,7 +1,5 @@
 // C:\Me\AppMoney\MeParisPortifs\js\ia.js
-// v6.2.4 — Fix "isExternal is not defined" : suppression des références obsolètes
-//         • Bouton "Utiliser" actif pour tous (match issu de la liste IA)
-//         • Bouton "Prédire" réservé VIP/Légendaire/Admin
+// v6.4.0 — Intégration des cotes IA (fallback) et badge de distinction
 (function () {
   'use strict';
   if (typeof Navigation === 'undefined') return;
@@ -73,7 +71,6 @@
         })
       : '—';
 
-    /* Prédiction : VIP / Légendaire / Admin uniquement */
     const isVip = ['vip', 'legendaire'].includes(window.CURRENT_USER?.category)
       || window.CURRENT_USER?.role === 'admin';
 
@@ -81,13 +78,15 @@
       ? `<button type="button" class="btn ghost sm" data-action="predict" data-id="${m.id}">🤖 Prédire</button>`
       : `<button type="button" class="btn ghost sm" disabled style="opacity:.45;" title="Réservé aux membres VIP">🔒 Prédire (VIP)</button>`;
 
-    /* Utilisation : active pour TOUS (match issu de la liste IA) */
-    const useBtn = `<button type="button" class="btn sm" data-action="use" data-id="${m.id}">➕ Utiliser</button>`;
+    // ⭐ BADGE IA : on l'affiche si la cote a été générée par l'IA
+    const iaBadge = m.is_ia 
+      ? `<span class="ia-badge prediction" style="margin-left:8px;background:linear-gradient(135deg,#7c3aed,#22d3ee);color:#fff;padding:2px 8px;border-radius:999px;font-size:.65rem;font-weight:700;">🤖 IA</span>` 
+      : '';
 
     return `
       <div class="ia-match-card glass" data-id="${m.id}">
         <div class="ia-match-head">
-          <div class="ia-match-league">🏅 ${esc(m.sport || 'Sport')} · 🌍 ${esc(m.pays || 'Int.')}</div>
+          <div class="ia-match-league">🏅 ${esc(m.sport || 'Sport')} · 🌍 ${esc(m.pays || 'Int.')} ${iaBadge}</div>
           <span class="ia-badge avenir">🕐 À venir</span>
         </div>
         <div class="ia-match-teams">
@@ -103,13 +102,13 @@
         </div>
         <div class="ia-match-actions">
           ${predictBtn}
-          ${useBtn}
+          <button type="button" class="btn sm" data-action="use" data-id="${m.id}">➕ Utiliser</button>
         </div>
       </div>
     `;
   }
 
-    async function loadMatches() {
+  async function loadMatches() {
     const params = new URLSearchParams(state.filters);
     params.set('limit', '200');
     try {
@@ -117,26 +116,33 @@
       const now = Date.now();
 
       state.matches = (r.matches || [])
-        /* ⭐ v6.2.6 : exclure les matchs déjà commencés */
         .filter(m => {
           if (!m.commence_at) return true;
-          return new Date(m.commence_at).getTime() > now;
+          return new Date(m.commence_at).getTime() > now; // On ne garde que le futur
         })
-        /* ⭐ v6.2.6 : tri chronologique par défaut (commence_at ASC) */
         .sort((a, b) => {
           const ta = a.commence_at ? new Date(a.commence_at).getTime() : Infinity;
           const tb = b.commence_at ? new Date(b.commence_at).getTime() : Infinity;
           return ta - tb;
         })
         .map(m => {
-          const cotesAjustees = CALC.ajusterCotesAvecMarge({
-            '1': m.cote_w1, 'N': m.cote_x, '2': m.cote_w2
-          });
+          // ⭐ LOGIQUE : On prend la cote du marché, sinon celle de l'IA
+          const c1 = m.cote_w1 > 0 ? m.cote_w1 : (m.ia_cote_w1 || 0);
+          const cN = m.cote_x > 0 ? m.cote_x : (m.ia_cote_x || 0);
+          const c2 = m.cote_w2 > 0 ? m.cote_w2 : (m.ia_cote_w2 || 0);
+
+          // Application de la marge 6% (que ce soit la cote API ou IA)
+          let finalCotes = { '1': c1, 'N': cN, '2': c2 };
+          if (c1 > 0 && cN > 0 && c2 > 0) {
+            finalCotes = CALC.ajusterCotesAvecMarge({ '1': c1, 'N': cN, '2': c2 });
+          }
+
           return {
             ...m,
-            cote_w1: cotesAjustees['1'],
-            cote_x:  cotesAjustees['N'],
-            cote_w2: cotesAjustees['2']
+            cote_w1: finalCotes['1'],
+            cote_x:  finalCotes['N'],
+            cote_w2: finalCotes['2'],
+            is_ia: m.ia_generated && c1 > 0 // Flag pour le badge
           };
         });
 
@@ -145,7 +151,7 @@
       state.matches = [];
     }
   }
-  
+
   function bindEvents() {
     const el = document.getElementById('view-suggestion');
     let timer = null;
@@ -214,11 +220,13 @@
     const m = state.matches.find(x => String(x.id) === String(id));
     if (!m) return;
 
+    // On stocke le match avec ses cotes (qu'elles soient IA ou API)
     sessionStorage.setItem('ia-pending-match', JSON.stringify({
       equipe1: m.equipe1,
       equipe2: m.equipe2,
       cotes: { '1': m.cote_w1, 'N': m.cote_x, '2': m.cote_w2 },
-      _external_id: m.external_id
+      _external_id: m.external_id, // Indispensable pour le règlement
+      is_ia: m.is_ia
     }));
 
     UI.toast('✅ Match copié, redirection vers Saisie', 'success');

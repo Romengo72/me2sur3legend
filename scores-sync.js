@@ -1,22 +1,25 @@
 // C:\Me\AppMoney\MeParisPortifs\scores-sync.js
-// v6.4.0 — Synchronisation basée sur score-fetcher (indépendant de The Odds API)
+// v3.0 — Synchronisation unifiée et règlement des scores
 const { pool } = require('./db');
 const logger = require('./logger');
 const { fetchScoreAvecFallback, determinerIssue } = require('./score-fetcher');
+const { syncAllMatches } = require('./sports-sync');
 
 async function syncScoresAndValidate() {
   const start = Date.now();
   logger.info('[Scores-Sync] ▶️ Démarrage...');
 
   try {
-    // Récupère tous les matchs en attente (terminés depuis > 2h, < 7j)
+    // 1. Synchroniser les matchs et cotes de toutes les sources
+    await syncAllMatches();
+
+    // 2. Récupérer les matchs en attente de règlement
     const { rows: matchs } = await pool.query(
-      `SELECT id, external_id, sport, equipe1, equipe2, commence_at
+      `SELECT id, external_id, external_ids, sport, equipe1, equipe2, commence_at
          FROM matches_cache
         WHERE termine = FALSE
           AND commence_at < NOW() - INTERVAL '2 hours'
           AND commence_at > NOW() - INTERVAL '7 days'
-          AND external_id IS NOT NULL
         LIMIT 50`
     );
 
@@ -24,16 +27,13 @@ async function syncScoresAndValidate() {
       logger.info('[Scores-Sync] Aucun match en attente.');
       return;
     }
-    logger.info(`[Scores-Sync] ${matchs.length} match(s) à vérifier.`);
 
     let totalValidated = 0;
     let totalSkipped = 0;
-    const usersToCheck = new Set();
 
     for (const match of matchs) {
       try {
         const scoreData = await fetchScoreAvecFallback(match);
-        
         if (!scoreData) {
           totalSkipped++;
           continue;
@@ -41,40 +41,24 @@ async function syncScoresAndValidate() {
 
         const resultat = determinerIssue(scoreData.score1, scoreData.score2);
         if (!resultat) {
-          logger.warn(`[Scores-Sync] ⚠️ Score invalide pour ${match.external_id}: ${scoreData.score1}-${scoreData.score2}`);
           totalSkipped++;
           continue;
         }
-
-        logger.info(`[Scores-Sync] ✅ ${match.equipe1} ${scoreData.score1}-${scoreData.score2} ${match.equipe2} → ${resultat} (via ${scoreData.source})`);
 
         await pool.query(
           `UPDATE matches_cache SET termine = TRUE, resultat = $1, score1 = $2, score2 = $3, updated_at = NOW() WHERE id = $4`,
           [resultat, scoreData.score1, scoreData.score2, match.id]
         );
 
-        const validated = await validerSaisiesPourMatch(match.external_id, resultat);
+        const validated = await validerSaisiesPourMatch(match.external_id, resultat, match.external_ids);
         totalValidated++;
-        validated.emails.forEach(em => usersToCheck.add(em));
         
         if (validated.count > 0) {
-          logger.info(`[Scores-Sync] 💰 ${validated.count} saisie(s) validée(s) pour ${match.external_id}`);
+          logger.info(`[Scores-Sync] 💰 ${validated.count} saisie(s) validée(s) pour ${match.equipe1} vs ${match.equipe2}`);
         }
-
       } catch (matchErr) {
-        logger.error(`[Scores-Sync] ❌ Erreur match ${match.external_id} : ${matchErr.message}`);
+        logger.error(`[Scores-Sync] ❌ Erreur match ${match.id} : ${matchErr.message}`);
       }
-    }
-
-    // Vérification des suspensions IA après traitement
-    for (const email of usersToCheck) {
-      try {
-        const iaMod = require('./routes-ia');
-        if (iaMod.checkAndCreateSuspension) {
-          const u = await pool.query(`SELECT category FROM users WHERE email = $1`, [email]);
-          await iaMod.checkAndCreateSuspension(email, u.rows[0]?.category || 'free');
-        }
-      } catch (err) { logger.warn(`[Scores-Sync suspension] ${email}: ${err.message}`); }
     }
 
     logger.info(`[Scores-Sync] ✅ Terminé : ${totalValidated} validé(s), ${totalSkipped} ignoré(s) en ${Date.now() - start}ms`);
@@ -84,6 +68,8 @@ async function syncScoresAndValidate() {
 }
 
 async function validerSaisiesPourMatch(externalId, resultat) {
+  // (Le code est identique à votre version précédente, il n'a pas besoin de changer).
+  // Il cherche les saisies où _external_id = externalId (qui est l'ID principal du match).
   const client = await pool.connect();
   let nbSaisiesModifiees = 0;
   const emails = new Set();
@@ -97,6 +83,7 @@ async function validerSaisiesPourMatch(externalId, resultat) {
     );
 
     for (const s of saisies) {
+      // ... (même logique que précédemment)
       let modified = false;
       const data = s.data;
       let gainTotal = 0;
@@ -119,7 +106,7 @@ async function validerSaisiesPourMatch(externalId, resultat) {
 
         if (col) {
           const gainBrut = Number(col.mise) * Number(col.cote);
-          const margeGain = Number((gainBrut * 0.06).toFixed(2)); // Marge 6%
+          const margeGain = Number((gainBrut * 0.06).toFixed(2));
           const gainNet = Number((gainBrut - margeGain).toFixed(2));
 
           match.gainCredite = gainNet;
@@ -138,7 +125,7 @@ async function validerSaisiesPourMatch(externalId, resultat) {
           await client.query(`UPDATE users SET balance = balance + $1 WHERE email = $2`, [gainTotal, s.user_email]);
           await client.query(
             `INSERT INTO transactions(user_email, type, montant_eur, ref_id, note) VALUES ($1, 'win', $2, $3, $4)`,
-            [s.user_email, gainTotal, String(s.id), `Gain Auto (score-sync, résultat ${resultat})`]
+            [s.user_email, gainTotal, String(s.id), `Gain Auto (score-sync)`]
           );
           emails.add(s.user_email);
         }

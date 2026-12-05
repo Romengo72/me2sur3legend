@@ -1,5 +1,5 @@
 // C:\Me\AppMoney\MeParisPortifs\js\saisie.js
-// v6.4.3 — Saisie avec blocage si match commencé
+// v6.4.0 — Prise en charge des cotes IA dans la saisie
 (function () {
   'use strict';
   if (typeof Navigation === 'undefined') return;
@@ -20,7 +20,9 @@
   }
 
   function cotesComplete(m) {
-    return m.cotes['1'] !== '' && m.cotes['N'] !== '' && m.cotes['2'] !== '' && !isNaN(Number(m.cotes['1'])) && !isNaN(Number(m.cotes['N'])) && !isNaN(Number(m.cotes['2'])) && Number(m.cotes['1']) > 1 && Number(m.cotes['N']) > 1 && Number(m.cotes['2']) > 1;
+    return m.cotes['1'] !== '' && m.cotes['N'] !== '' && m.cotes['2'] !== '' 
+      && !isNaN(Number(m.cotes['1'])) && !isNaN(Number(m.cotes['N'])) && !isNaN(Number(m.cotes['2'])) 
+      && Number(m.cotes['1']) > 1 && Number(m.cotes['N']) > 1 && Number(m.cotes['2']) > 1;
   }
 
   const fmt = (v, dec = 2) => Number(v).toLocaleString('fr-FR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
@@ -53,20 +55,15 @@
     const final = { online: onlineResult, cotes: { valide: confiance >= 50, confiance, raisons }, loading: false };
 
     if (onlineResult && onlineResult.trouve && onlineResult.peut_parier === false) {
-      final.valide = false;
-      final.confiance = 0;
+      final.valide = false; final.confiance = 0;
       final.raisons = [onlineResult.raison || 'Les paris sont fermés sur ce match.'];
-      final.statut = onlineResult.statut;
-      final.bloque = true;
+      final.statut = onlineResult.statut; final.bloque = true;
     } else if (onlineResult && !onlineResult.trouve && !m._external_id) {
       final.raisons = [...(final.cotes.raisons || []), onlineResult.message || 'Match non trouvé en ligne.'];
-      final.valide = false;
-      final.confiance = Math.min(final.cotes.confiance, 30);
+      final.valide = false; final.confiance = Math.min(final.cotes.confiance, 30);
     } else {
-      final.valide = final.cotes.valide;
-      final.confiance = final.cotes.confiance;
-      final.raisons = final.cotes.raisons;
-      final.statut = onlineResult?.statut || 'not_started';
+      final.valide = final.cotes.valide; final.confiance = final.cotes.confiance;
+      final.raisons = final.cotes.raisons; final.statut = onlineResult?.statut || 'not_started';
     }
 
     state.verif[matchId] = final;
@@ -78,48 +75,28 @@
     if (!v) return '';
     if (v.loading) {
       return `<div class="match-warning" style="background:rgba(124,58,237,.1);border-left-color:var(--violet);">
-        <span class="match-warning-icon">⏳</span>
-        <span class="match-warning-msg">Vérification en ligne et plausibilité des cotes…</span>
+        <span class="match-warning-icon">⏳</span><span class="match-warning-msg">Vérification en ligne…</span>
       </div>`;
     }
-
     if (v.bloque) {
       return `<div class="match-warning" style="background:rgba(239,68,68,.15);border-left-color:var(--rouge);">
-        <span class="match-warning-icon">⛔</span>
-        <span class="match-warning-msg">
-          <strong style="color:var(--rouge);">Paris fermés sur ce match.</strong><br>
-          ${v.raisons.map(r => window.APP._esc(r)).join('<br>')}
-        </span>
+        <span class="match-warning-icon">⛔</span><span class="match-warning-msg"><strong style="color:var(--rouge);">Paris fermés.</strong><br>${v.raisons.map(r => window.APP._esc(r)).join('<br>')}</span>
       </div>`;
     }
-
     if (v.valide && (!v.raisons || v.raisons.length === 0)) {
       return `<div class="match-warning" style="background:rgba(16,185,129,.1);border-left-color:var(--vert);">
-        <span class="match-warning-icon">✅</span>
-        <span class="match-warning-msg">${v.online && v.online.trouve ? 'Match confirmé en ligne' : 'Cotes plausibles'} (statut : ${v.statut || 'not_started'}, confiance ${v.confiance}%)</span>
+        <span class="match-warning-icon">✅</span><span class="match-warning-msg">Cotes plausibles (confiance ${v.confiance}%).</span>
       </div>`;
     }
-
     if (v.valide && v.raisons && v.raisons.length > 0) {
       return `<div class="match-warning">
         <span class="match-warning-icon">⚠️</span>
-        <span class="match-warning-msg">
-          Cotes plausibles avec réserves (confiance ${v.confiance}%) :
-          <ul style="margin:6px 0 0 18px;padding:0;font-size:.82rem;">
-            ${v.raisons.map(r => `<li>${window.APP._esc(r)}</li>`).join('')}
-          </ul>
-        </span>
+        <span class="match-warning-msg">Cotes plausibles avec réserves (confiance ${v.confiance}%) :<ul style="margin:6px 0 0 18px;padding:0;font-size:.82rem;">${v.raisons.map(r => `<li>${window.APP._esc(r)}</li>`).join('')}</ul></span>
       </div>`;
     }
-
     return `<div class="match-warning" style="background:rgba(239,68,68,.12);border-left-color:var(--rouge);">
       <span class="match-warning-icon">🚫</span>
-      <span class="match-warning-msg">
-        <strong style="color:var(--rouge);">Vérification échouée (confiance ${v.confiance}%) :</strong>
-        <ul style="margin:6px 0 0 18px;padding:0;font-size:.82rem;">
-          ${(v.raisons || []).map(r => `<li>${window.APP._esc(r)}</li>`).join('')}
-        </ul>
-      </span>
+      <span class="match-warning-msg"><strong style="color:var(--rouge);">Vérification échouée :</strong><ul style="margin:6px 0 0 18px;padding:0;font-size:.82rem;">${(v.raisons || []).map(r => `<li>${window.APP._esc(r)}</li>`).join('')}</ul></span>
     </div>`;
   }
 
@@ -135,9 +112,7 @@
             ${window.APP.MULTIPLICATEURS.map(v => `<button type="button" data-mult="${v}" class="${v === state.multiplicateur ? 'active' : ''}">×${v}</button>`).join('')}
           </div>
         </div>
-        <button type="button" class="btn" id="btn-add-match">
-          <span style="font-size:1.1rem">+</span> <span data-i18n="saisie.add_match">Ajouter un match</span>
-        </button>
+        <button type="button" class="btn" id="btn-add-match"><span style="font-size:1.1rem">+</span> <span data-i18n="saisie.add_match">Ajouter un match</span></button>
       </div>
 
       <div class="matchs-grid" id="matchs-container">
@@ -150,9 +125,7 @@
             <div><div class="footer-label">Matchs</div><div class="footer-value">${state.matchs.length}</div></div>
             <div><div class="footer-label" data-i18n="saisie.budget_total">Budget total</div><div class="footer-value" id="footer-budget">—</div></div>
           </div>
-          <button type="button" class="btn btn-lg" id="btn-valider">
-            ✅ <span data-i18n="saisie.validate">Valider la saisie</span>
-          </button>
+          <button type="button" class="btn btn-lg" id="btn-valider">✅ <span data-i18n="saisie.validate">Valider la saisie</span></button>
         </div>
       ` : ''}
     `;
@@ -177,6 +150,9 @@
 
     const verifHtml = renderVerifBlock(m);
 
+    // ⭐ Petit badge IA si le match vient de l'onglet Suggestion
+    const iaBadge = m.is_ia ? `<span style="background:linear-gradient(135deg,#7c3aed,#22d3ee);color:#fff;padding:2px 8px;border-radius:999px;font-size:.65rem;font-weight:700;margin-left:10px;">🤖 Cotes IA</span>` : '';
+
     return `
       <div class="match-card glass fade-up" data-id="${m.id}">
         <div class="match-head">
@@ -185,6 +161,7 @@
           <input type="text" class="input" data-i18n-placeholder="saisie.team2" placeholder="Équipe 2 (extérieur)" value="${window.APP._esc(m.equipe2)}" data-field="equipe2">
           <button type="button" class="btn-icon" data-action="remove" title="Supprimer">✕</button>
         </div>
+        ${iaBadge ? `<div style="text-align:center;margin-bottom:10px;">${iaBadge}</div>` : ''}
         <div class="cotes-row">
           ${[['1', 'W1', 'Victoire domicile'], ['N', 'X', 'Match nul'], ['2', 'W2', 'Victoire extérieur']].map(([k, lab, tip]) => `
             <label class="cote-input" title="${tip}">
@@ -358,9 +335,7 @@
     const invalides = completes.filter(m => state.verif[m.id] && state.verif[m.id].valide === false);
     if (invalides.length > 0) {
       const details = invalides.map(m => `• ${m.equipe1 || '?'} vs ${m.equipe2 || '?'} : ${state.verif[m.id].raisons.join(' ; ')}`).join('<br>');
-      const ok = await UI.confirm(
-        `⚠️ <strong>${invalides.length} match(s) ont des cotes non plausibles :</strong><br><br>${details}<br><br>Voulez-vous <strong>vraiment</strong> valider ces saisies ?`,
-        'Vérification des cotes', { html: true, danger: true, confirmText: 'Valider quand même' });
+      const ok = await UI.confirm(`⚠️ <strong>${invalides.length} match(s) ont des cotes non plausibles :</strong><br><br>${details}<br><br>Voulez-vous <strong>vraiment</strong> valider ces saisies ?`, 'Vérification des cotes', { html: true, danger: true, confirmText: 'Valider quand même' });
       if (!ok) return;
     }
 
@@ -374,9 +349,7 @@
       }
       if (invalidesManuels.length > 0) {
         const details = invalidesManuels.map(({ m, v }) => `• <strong>${window.APP._esc(m.equipe1)} vs ${window.APP._esc(m.equipe2)}</strong> : ${v.online.message || 'non trouvé en ligne'}`).join('<br>');
-        const ok = await UI.confirm(
-          `⚠️ <strong>${invalidesManuels.length} match(s) manuel(s) n'ont pas été confirmés en ligne :</strong><br><br>${details}<br><br>Voulez-vous <strong>vraiment</strong> valider ces saisies ?`,
-          'Vérification en ligne', { html: true, danger: true, confirmText: 'Valider quand même' });
+        const ok = await UI.confirm(`⚠️ <strong>${invalidesManuels.length} match(s) manuel(s) n'ont pas été confirmés en ligne :</strong><br><br>${details}<br><br>Voulez-vous <strong>vraiment</strong> valider ces saisies ?`, 'Vérification en ligne', { html: true, danger: true, confirmText: 'Valider quand même' });
         if (!ok) return;
       }
     }
@@ -425,12 +398,22 @@
   Navigation.register('saisie', async () => {
     if (!state.constantes) { try { state.constantes = await API.get('/constantes'); } catch (_) { state.constantes = CALC.DEFAULTS; } }
     if (state.matchs.length === 0) state.matchs.push(newMatch());
+    
+    // ⭐ RÉCUPÉRATION DU MATCH DEPUIS L'ONGLET SUGGESTION (avec gestion IA)
     const pending = sessionStorage.getItem('ia-pending-match');
     if (pending) {
       sessionStorage.removeItem('ia-pending-match');
       try {
         const m = JSON.parse(pending);
-        state.matchs.push({ id: uid(), equipe1: m.equipe1 || '', equipe2: m.equipe2 || '', cotes: { '1': String(m.cotes['1'] || ''), 'N': String(m.cotes['N'] || ''), '2': String(m.cotes['2'] || '') }, _external_id: m._external_id || null, tableauChoisi: 1 });
+        state.matchs.push({ 
+          id: uid(), 
+          equipe1: m.equipe1 || '', 
+          equipe2: m.equipe2 || '', 
+          cotes: { '1': String(m.cotes['1'] || ''), 'N': String(m.cotes['N'] || ''), '2': String(m.cotes['2'] || '') }, 
+          _external_id: m._external_id || null, 
+          is_ia: m.is_ia || false, // ⭐ On garde le flag IA
+          tableauChoisi: 1 
+        });
       } catch (e) { console.error(e); }
     }
     render();

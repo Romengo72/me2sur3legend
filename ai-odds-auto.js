@@ -1,23 +1,27 @@
 // C:\Me\AppMoney\MeParisPortifs\ai-odds-auto.js
-// v1.1 — Importation sécurisée de routes-ia
 const { pool } = require('./db');
 const logger = require('./logger');
 
 async function genererCotesManquantes() {
   logger.info('[AI-Odds] ▶️ Recherche des matchs sans cotes...');
   
-  // ⭐ Importation sécurisée pour éviter "callAI is not a function"
-  const iaModule = require('./routes-ia');
-  const callAI = iaModule.callAI;
-  const safeParseJson = iaModule.safeParseJson;
-
-  if (typeof callAI !== 'function') {
-    logger.error('[AI-Odds] ❌ Impossible d\'importer callAI depuis routes-ia.js');
+  // ⭐ On récupère le module et on vérifie si callAI existe
+  let callAI, safeParseJson;
+  try {
+    const iaModule = require('./routes-ia');
+    callAI = iaModule.callAI;
+    safeParseJson = iaModule.safeParseJson;
+    
+    if (!callAI || typeof callAI !== 'function') {
+      throw new Error('La fonction callAI est introuvable dans routes-ia.js');
+    }
+  } catch (e) {
+    logger.error(`[AI-Odds] ❌ Erreur d'importation de l'IA : ${e.message}`);
     return;
   }
   
   try {
-    // On cherche les matchs sans cotes de marché, non générés par l'IA, et à venir
+    // On cherche les matchs sans cotes, non générés par l'IA, et à venir
     const { rows: matchs } = await pool.query(`
       SELECT id, equipe1, equipe2, league, pays, sport, commence_at 
       FROM matches_cache
@@ -50,7 +54,7 @@ async function genererCotesManquantes() {
           "ia_cote_x": 3.40,
           "ia_cote_w2": 3.20,
           "confidence": 75,
-          "raison": "Explication courte de l'analyse"
+          "raison": "Explication courte"
         }`;
 
         const r = await callAI(prompt, { temperature: 0.3, maxTokens: 300 });
@@ -81,7 +85,6 @@ async function genererCotesManquantes() {
 
       } catch (err) {
         logger.warn(`[AI-Odds] ❌ Échec pour ${m.equipe1} vs ${m.equipe2} : ${err.message}`);
-        // En cas d'échec, on marque comme "généré" pour ne pas boucler indéfiniment
         await pool.query(`UPDATE matches_cache SET ia_generated = TRUE, ia_raison = 'Échec génération' WHERE id = $1`, [m.id]);
       }
     }
@@ -92,7 +95,7 @@ async function genererCotesManquantes() {
 
 function startAiOddsCron() {
   logger.info('[AI-Odds] Cron démarré (toutes les 60 min)');
-  setTimeout(genererCotesManquantes, 60000); // Premier lancement après 1 min
+  setTimeout(genererCotesManquantes, 60000); 
   setInterval(genererCotesManquantes, 60 * 60 * 1000);
 }
 

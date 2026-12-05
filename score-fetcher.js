@@ -1,5 +1,5 @@
 // C:\Me\AppMoney\MeParisPortifs\score-fetcher.js
-// v3.0 — Récupération des scores via les IDs multiples
+// v3.1 — Prise en charge des external_ids fusionnés
 const logger = require('./logger');
 
 const cache = new Map();
@@ -28,7 +28,6 @@ async function fetchFromOddsApi(id) {
   const key = process.env.ODDS_API_KEY;
   if (!key) return null;
   try {
-    // On doit deviner le sport, on tente soccer par défaut
     const res = await fetchWithTimeout(`https://api.the-odds-api.com/v4/sports/soccer_epl/scores/?apiKey=${key}&daysFrom=3`);
     if (!res.ok) return null;
     const data = await res.json();
@@ -84,7 +83,6 @@ async function fetchScoreAvecFallback(match) {
   const ids = match.external_ids || {};
   let result = null;
 
-  // On essaie dans l'ordre de priorité
   if (ids.theodds) result = await fetchFromOddsApi(ids.theodds);
   if (!result && ids.bigballs) result = await fetchFromBigBalls(ids.bigballs);
   if (!result && ids.footballdata) result = await fetchFromFootballData(ids.footballdata);

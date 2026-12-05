@@ -1,5 +1,5 @@
 // C:\Me\AppMoney\MeParisPortifs\sports-sync.js
-// v2.0 — Synchronisation multi-API (Odds, BigBalls, FootballData) + Déduplication
+// v2.1 — Fix duplicate key, fusion des external_ids, correction URL BigBalls
 const { pool } = require('./db');
 const logger = require('./logger');
 
@@ -15,55 +15,45 @@ async function fetchWithTimeout(url, options = {}) {
   }
 }
 
-// ⭐ Normalisation des noms pour repérer les doublons (ex: "Paris Saint-Germain" et "PSG" ou "Paris SG")
 function normaliserNom(nom) {
   if (!nom) return '';
   return String(nom)
     .toLowerCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '') // Enlève les accents
-    .replace(/fc|cf|sc|ac|as|afc|united|city|club|de|the|real|atletico|calcio|ssc|ss|us/g, '') // Enlève les mots génériques
-    .replace(/[^a-z0-9]/g, '') // Garde seulement les lettres et chiffres
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/fc|cf|sc|ac|as|afc|united|city|club|de|the|real|atletico|calcio|ssc|ss|us/g, '')
+    .replace(/[^a-z0-9]/g, '')
     .trim();
 }
 
-/**
- * Fonction centrale : Trouve un match existant ou en insère un nouveau
- */
 async function upsertMatch(matchData) {
   const client = await pool.connect();
   try {
     const { source, external_id, sport, league, equipe1, equipe2, c1, cN, c2, commence_at, raw } = matchData;
     
-    const n1 = normaliserNom(equipe1);
-    const n2 = normaliserNom(equipe2);
-    const dateMatch = new Date(commence_at).toISOString().slice(0, 10);
-
-    // 1. Chercher un match existant (même jour, équipes similaires)
-    const { rows } = await client.query(
-      `SELECT id, external_ids, cote_w1, cote_x, cote_w2 FROM matches_cache 
-       WHERE DATE(commence_at) = $1 AND (LOWER(equipe1) LIKE $2 OR LOWER(equipe2) LIKE $3)`,
-      [dateMatch, `%${n1.substring(0, 5)}%`, `%${n2.substring(0, 5)}%`]
-    );
-
     let existingMatch = null;
-    for (const row of rows) {
-      // On ne peut pas faire la vérification complète en SQL sans une fonction complexe,
-      // donc on vérifie en JS que les deux équipes correspondent bien.
-      const existingIds = row.external_ids || {};
-      // Si les IDs correspondent déjà, c'est le même match
-      if (existingIds[source] === external_id) {
-        existingMatch = row; break;
+
+    // 1. Chercher par ID exact d'abord (le plus sûr)
+    const exact = await client.query(`SELECT id, external_ids, cote_w1, cote_x, cote_w2 FROM matches_cache WHERE external_id = $1`, [external_id]);
+    if (exact.rows.length) {
+      existingMatch = exact.rows[0];
+    } else {
+      // 2. Chercher par correspondance approximative (équipes + date)
+      const n1 = normaliserNom(equipe1);
+      const n2 = normaliserNom(equipe2);
+      const dateMatch = new Date(commence_at).toISOString().slice(0, 10);
+      const fuzzy = await client.query(
+        `SELECT id, external_ids, cote_w1, cote_x, cote_w2 FROM matches_cache 
+         WHERE DATE(commence_at) = $1 AND (LOWER(equipe1) LIKE $2 OR LOWER(equipe2) LIKE $3)`,
+        [dateMatch, `%${n1.substring(0, 5)}%`, `%${n2.substring(0, 5)}%`]
+      );
+      if (fuzzy.rows.length) {
+        existingMatch = fuzzy.rows[0];
       }
-      // Sinon, on suppose que si la première requête SQL a matché, c'est très probablement le même match.
-      existingMatch = row; 
-      break; 
     }
 
     if (existingMatch) {
-      // ⭐ MISE À JOUR DU MATCH EXISTANT
-      const newIds = { ...existingMatch.external_ids, [source]: external_id };
-      
-      // On garde les cotes existantes si elles sont valides, sinon on prend les nouvelles
+      // ⭐ MISE À JOUR : Fusion des IDs et conservation des cotes existantes si valides
+      const newIds = { ...(existingMatch.external_ids || {}), [source]: external_id };
       const w1 = existingMatch.cote_w1 > 0 ? existingMatch.cote_w1 : c1;
       const x  = existingMatch.cote_x > 0 ? existingMatch.cote_x : cN;
       const w2 = existingMatch.cote_w2 > 0 ? existingMatch.cote_w2 : c2;
@@ -78,13 +68,15 @@ async function upsertMatch(matchData) {
       );
       return 'updated';
     } else {
-      // ⭐ INSERTION D'UN NOUVEAU MATCH
+      // ⭐ INSERTION avec ON CONFLICT pour éviter les crashs
       await client.query(
         `INSERT INTO matches_cache 
           (external_id, external_ids, sport, league, equipe1, equipe2, cote_w1, cote_x, cote_w2, commence_at, source, raw)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         ON CONFLICT (external_id) DO NOTHING`, 
         [
-          external_id, JSON.stringify({ [source]: external_id }),
+          external_id, 
+          JSON.stringify({ [source]: external_id }), 
           sport, league, equipe1, equipe2, c1, cN, c2, commence_at, source, JSON.stringify(raw)
         ]
       );
@@ -98,9 +90,6 @@ async function upsertMatch(matchData) {
   }
 }
 
-/**
- * Source 1 : The Odds API
- */
 async function syncFromOddsApi() {
   const key = process.env.ODDS_API_KEY;
   if (!key) return 0;
@@ -147,15 +136,13 @@ async function syncFromOddsApi() {
   return count;
 }
 
-/**
- * Source 2 : BigBallsData
- */
 async function syncFromBigBalls() {
   const key = process.env.BIGBALLSDATA_API_KEY;
-  if (!key) return 0;
+  if (!key || key === 'votre_cle_bigballs') return 0;
 
   try {
-    const res = await fetchWithTimeout(`https://api.bigballsdata.com/v1/matches?sport=football&status=upcoming,in_progress`, {
+    // ⭐ Correction de l'URL (sport=soccer au lieu de football)
+    const res = await fetchWithTimeout(`https://api.bigballsdata.com/v1/matches?sport=soccer`, {
       headers: { 'Authorization': `Bearer ${key}` }
     });
     if (!res.ok) {
@@ -167,7 +154,7 @@ async function syncFromBigBalls() {
     let count = 0;
     
     for (const m of data) {
-      if (!m.has_odds) continue; // On ne garde que ceux qui ont des cotes
+      if (!m.has_odds) continue;
 
       const result = await upsertMatch({
         source: 'bigballs',
@@ -190,15 +177,11 @@ async function syncFromBigBalls() {
   }
 }
 
-/**
- * Source 3 : Football-Data.org
- */
 async function syncFromFootballData() {
   const key = process.env.FOOTBALL_DATA_API_KEY;
-  if (!key) return 0;
+  if (!key || key === 'votre_cle_football_data') return 0;
 
   try {
-    // On demande les matchs des 3 prochains jours
     const today = new Date().toISOString().slice(0,10);
     const nextWeek = new Date(Date.now() + 3*24*3600*1000).toISOString().slice(0,10);
     
@@ -214,10 +197,6 @@ async function syncFromFootballData() {
     let count = 0;
     
     for (const m of data.matches || []) {
-      // FootballData gratuit ne donne pas de cotes en direct.
-      // On insère le match avec des cotes à 0 (pour qu'il soit affiché mais non pariable tant que l'admin ne met pas de cotes).
-      // OU on ne l'insère que s'il existe déjà via une autre API pour lui ajouter l'ID.
-      
       const result = await upsertMatch({
         source: 'footballdata',
         external_id: `fd_${m.id}`,
@@ -225,7 +204,7 @@ async function syncFromFootballData() {
         league: m.competition.name,
         equipe1: m.homeTeam.name,
         equipe2: m.awayTeam.name,
-        c1: 0, cN: 0, c2: 0, // Pas de cotes
+        c1: 0, cN: 0, c2: 0, // Pas de cotes depuis l'API gratuite
         commence_at: m.utcDate,
         raw: m
       });

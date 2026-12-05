@@ -1,11 +1,20 @@
 // C:\Me\AppMoney\MeParisPortifs\ai-odds-auto.js
-// v1.0 — Génération automatique des cotes par l'IA pour les matchs sans cotes
+// v1.1 — Importation sécurisée de routes-ia
 const { pool } = require('./db');
 const logger = require('./logger');
-const { callAI, safeParseJson } = require('./routes-ia');
 
 async function genererCotesManquantes() {
   logger.info('[AI-Odds] ▶️ Recherche des matchs sans cotes...');
+  
+  // ⭐ Importation sécurisée pour éviter "callAI is not a function"
+  const iaModule = require('./routes-ia');
+  const callAI = iaModule.callAI;
+  const safeParseJson = iaModule.safeParseJson;
+
+  if (typeof callAI !== 'function') {
+    logger.error('[AI-Odds] ❌ Impossible d\'importer callAI depuis routes-ia.js');
+    return;
+  }
   
   try {
     // On cherche les matchs sans cotes de marché, non générés par l'IA, et à venir
@@ -82,7 +91,6 @@ async function genererCotesManquantes() {
 }
 
 function startAiOddsCron() {
-  // On lance la génération toutes les heures pour ne pas spammer l'IA
   logger.info('[AI-Odds] Cron démarré (toutes les 60 min)');
   setTimeout(genererCotesManquantes, 60000); // Premier lancement après 1 min
   setInterval(genererCotesManquantes, 60 * 60 * 1000);
